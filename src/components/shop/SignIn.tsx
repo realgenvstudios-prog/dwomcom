@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import { useAccount, type ShopUser } from './AccountProvider';
+import SignInHelp from './SignInHelp';
 import { ShopError, shopFetch } from '@/lib/shop/client';
+import { validEmail } from '@/lib/shop/email';
 import { ghanaPhone, prettyPhone } from '@/lib/shop/phone';
 import { track } from '@/lib/shop/track';
 
@@ -12,7 +14,7 @@ type Step = 'phone' | 'name' | 'code';
 const RESEND_AFTER = 30;
 
 // One way in for everyone: a phone number, then a code by SMS. New
-// customers are asked their name first. The same account works in the app.
+// customers are asked their name and email first. The same account works in the app.
 export default function SignIn({ next }: { next: string }) {
   const router = useRouter();
   const { setUser } = useAccount();
@@ -20,6 +22,8 @@ export default function SignIn({ next }: { next: string }) {
   const [phoneInput, setPhoneInput] = useState('');
   const [phone, setPhone] = useState<string | null>(null);
   const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [undelivered, setUndelivered] = useState(false);
   const [code, setCode] = useState('');
   const [flow, setFlow] = useState<'login' | 'signup'>('login');
   const [busy, setBusy] = useState(false);
@@ -41,7 +45,8 @@ export default function SignIn({ next }: { next: string }) {
     setBusy(true);
     setError(null);
     try {
-      await shopFetch('auth/send', { method: 'POST', body: { phone: number, flow: f } });
+      const r = await shopFetch<{ delivered?: boolean }>('auth/send', { method: 'POST', body: { phone: number, flow: f, email: f === 'signup' ? email.trim() : undefined } });
+      setUndelivered(r.delivered === false);
       track('otp_requested', { flow: f, resend: step === 'code' });
       setFlow(f);
       setCode('');
@@ -50,7 +55,7 @@ export default function SignIn({ next }: { next: string }) {
     } catch (e) {
       const data = e instanceof ShopError ? e.data : {};
       if (f === 'login' && data.noAccount) {
-        setStep('name'); // a new customer: ask their name, then send a sign-up code
+        setStep('name'); // a new customer: ask their name and email, then send a sign-up code
       } else if (f === 'signup' && data.taken) {
         await send('login', number);
         return;
@@ -73,7 +78,14 @@ export default function SignIn({ next }: { next: string }) {
   const submitName = (e: React.FormEvent) => {
     e.preventDefault();
     if (name.trim().length < 2) return setError('Tell us your name, so the rider knows who to ask for.');
+    if (!validEmail(email)) return setError('Enter a valid email address, like ama@gmail.com.');
     void send('signup', phone!);
+  };
+
+  const enter = (user: ShopUser) => {
+    setUser(user);
+    router.replace(next);
+    router.refresh();
   };
 
   const verify = async (value: string) => {
@@ -81,12 +93,10 @@ export default function SignIn({ next }: { next: string }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await shopFetch<{ user: ShopUser }>('auth/verify', { method: 'POST', body: { phone, code: value, flow, name: flow === 'signup' ? name.trim() : undefined } });
+      const r = await shopFetch<{ user: ShopUser }>('auth/verify', { method: 'POST', body: { phone, code: value, flow, name: flow === 'signup' ? name.trim() : undefined, email: flow === 'signup' ? email.trim() : undefined } });
       track('otp_verified', { flow });
       if (flow === 'signup') track('signup_completed');
-      setUser(r.user);
-      router.replace(next);
-      router.refresh();
+      enter(r.user);
     } catch (e) {
       track('otp_failed', { flow, reason: (e as Error).message.slice(0, 80) });
       setError((e as Error).message);
@@ -153,7 +163,7 @@ export default function SignIn({ next }: { next: string }) {
       {step === 'name' ? (
         <form onSubmit={submitName} noValidate>
           <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em] text-ink">Welcome to DWOM</h1>
-          <p className="mt-2 text-[16px] text-subtle">You&rsquo;re new here. What should we call you?</p>
+          <p className="mt-2 text-[16px] text-subtle">You&rsquo;re new here. Tell us who you are and we&rsquo;ll create your account.</p>
           <label htmlFor="name" className="mt-7 block text-[14px] font-medium text-ink">
             Your name
           </label>
@@ -168,14 +178,33 @@ export default function SignIn({ next }: { next: string }) {
               setError(null);
             }}
             className={`${input} mt-2`}
-            aria-invalid={!!error}
+            aria-invalid={!!error && name.trim().length < 2}
+          />
+          <label htmlFor="email" className="mt-5 block text-[14px] font-medium text-ink">
+            Email
+          </label>
+          <input
+            id="email"
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            autoCapitalize="none"
+            required
+            placeholder="ama@gmail.com"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              setError(null);
+            }}
+            className={`${input} mt-2`}
+            aria-invalid={!!error && name.trim().length >= 2}
           />
           {error ? (
             <p role="alert" className="mt-3 text-[14px] text-brand-deep">
               {error}
             </p>
           ) : null}
-          <button type="submit" disabled={busy || !name.trim()} className={`${primary} mt-6`}>
+          <button type="submit" disabled={busy || !name.trim() || !email.trim()} className={`${primary} mt-6`}>
             {busy ? <Loader2 className="animate-spin" size={20} /> : 'Send my code'}
           </button>
           <p className="mt-4 text-[13px] leading-relaxed text-subtle">
@@ -202,7 +231,15 @@ export default function SignIn({ next }: { next: string }) {
         >
           <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em] text-ink">Enter your code</h1>
           <p className="mt-2 text-[16px] text-subtle">
-            We sent a 6-digit code to <span className="font-medium text-ink">{prettyPhone(phone)}</span>.
+            {undelivered ? (
+              <>
+                We couldn&rsquo;t text <span className="font-medium text-ink">{prettyPhone(phone)}</span> just now. Send a new code, or ask us for help below.
+              </>
+            ) : (
+              <>
+                We sent a 6-digit code to <span className="font-medium text-ink">{prettyPhone(phone)}</span>.
+              </>
+            )}
           </p>
           <input
             ref={codeRef}
@@ -237,6 +274,18 @@ export default function SignIn({ next }: { next: string }) {
               </button>
             )}
           </div>
+          <SignInHelp
+              offered={wait <= 0 || undelivered}
+              phone={phone}
+              flow={flow}
+              name={name.trim()}
+              email={email.trim()}
+              onSignedIn={(user) => {
+                track('otp_help_signed_in', { flow });
+                if (flow === 'signup') track('signup_completed');
+                enter(user);
+              }}
+            />
         </form>
       ) : null}
     </div>

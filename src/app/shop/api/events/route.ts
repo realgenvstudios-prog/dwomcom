@@ -14,6 +14,8 @@ const NAMES = new Set([
   'otp_requested',
   'otp_verified',
   'otp_failed',
+  'otp_help_asked',
+  'otp_help_signed_in',
   'signup_completed',
   'web_error',
 ]);
