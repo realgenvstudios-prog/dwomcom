@@ -11,6 +11,7 @@ import { money } from '@/lib/shop/format';
 import { sized } from '@/lib/shop/image';
 import { isActive, paymentLabel, STEPS, statusLabel, type ShopOrder } from '@/lib/shop/orders';
 import { prettyPhone } from '@/lib/shop/phone';
+import { BUSINESS } from '@/lib/shop/business';
 
 const POLL_MS = 10_000;
 
@@ -153,7 +154,12 @@ export default function OrderView({ id, placed }: { id: string; placed: boolean 
           <h1 className={`mt-1 text-[30px] font-semibold tracking-[-0.03em] md:text-[38px] ${cancelled ? 'text-brand-deep' : 'text-ink'}`}>{statusLabel(order.status)}</h1>
           {!cancelled ? <p className="mt-1 text-[16px] text-subtle">{STEPS[stepIndex]?.body}</p> : null}
           {cancelled ? (
-            <p className="mt-1 text-[16px] text-subtle">This order was cancelled and won&rsquo;t be delivered.{paidOnline ? ' You paid online: contact support for your refund.' : ''}</p>
+            <p className="mt-1 text-[16px] text-subtle">This order was cancelled and won&rsquo;t be delivered.{paidOnline ? (
+                <>
+                  {' '}You paid online: call support on{' '}
+                  <a href={`tel:${BUSINESS.phone.tel}`} className="font-medium text-ink underline underline-offset-2">{BUSINESS.phone.display}</a> for your refund.
+                </>
+              ) : null}</p>
           ) : null}
         </div>
 
@@ -293,7 +299,9 @@ export default function OrderView({ id, placed }: { id: string; placed: boolean 
             confirmCancel ? (
               <div role="alertdialog" aria-label="Cancel this order?" className="rounded-2xl bg-[#fcf1ef] p-4">
                 <p className="text-[15px] font-medium text-ink">Cancel this order? This can&rsquo;t be undone.</p>
-                {order.paymentMethod !== 'cash' && order.paymentStatus === 'paid' ? <p className="mt-1 text-[13px] text-[#48484c]">You paid online. After cancelling, contact support for your refund.</p> : null}
+                {order.paymentMethod !== 'cash' && order.paymentStatus === 'paid' ? <p className="mt-1 text-[13px] text-[#48484c]">You paid online. After cancelling, call support on{' '}
+                    <a href={`tel:${BUSINESS.phone.tel}`} className="font-medium text-ink underline underline-offset-2">{BUSINESS.phone.display}</a> for your refund.
+                  </p> : null}
                 {cancelError ? <p className="mt-2 text-[13px] text-brand-deep">{cancelError}</p> : null}
                 <div className="mt-3 flex gap-2">
                   <button type="button" onClick={() => setConfirmCancel(false)} className="h-10 flex-1 rounded-full bg-white text-[14px] font-medium text-ink">

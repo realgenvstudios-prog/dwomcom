@@ -24,7 +24,7 @@ export async function GET() {
     `- iPhone app: ${BUSINESS.apps.ios}`,
     `- Payment: ${BUSINESS.payments.join(', ')}.`,
     settings ? `- Fees: a delivery fee by area (below) and a service fee of ${money(settings.serviceFee)}. Orders under ${money(settings.minimumOrder)} in total pay a small-order fee that tops them up to ${money(settings.minimumOrder)}.` : '',
-    `- Support: ${BUSINESS.email}`,
+    `- Support: ${BUSINESS.phone.display} or ${BUSINESS.email}`,
     '',
     '## Delivery areas in Accra',
     '',

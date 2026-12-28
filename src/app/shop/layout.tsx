@@ -43,6 +43,8 @@ export default async function ShopLayout({ children }: { children: React.ReactNo
               url: BUSINESS.url,
               logo: BUSINESS.logo,
               email: BUSINESS.email,
+              telephone: BUSINESS.phone.tel,
+              contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', telephone: BUSINESS.phone.tel, email: BUSINESS.email, areaServed: 'GH', availableLanguage: ['English'] },
               description: BUSINESS.description,
               sameAs: BUSINESS.sameAs,
               address: { '@type': 'PostalAddress', addressLocality: BUSINESS.city, addressCountry: BUSINESS.country },

@@ -60,6 +60,11 @@ export default async function ShopFooter() {
               </Link>
             </li>
             <li>
+              <a href={`tel:${BUSINESS.phone.tel}`} className={a}>
+                {BUSINESS.phone.display}
+              </a>
+            </li>
+            <li>
               <a href={`mailto:${BUSINESS.email}`} className={a}>
                 {BUSINESS.email}
               </a>

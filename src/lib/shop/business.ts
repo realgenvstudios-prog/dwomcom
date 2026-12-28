@@ -1,6 +1,5 @@
 // Who DWOM is, for search engines and AI assistants. Only facts the site
-// already states publicly: no phone number until the real one is confirmed
-// (the backend's setting holds a placeholder).
+// states publicly.
 import { SITE_URL } from './site';
 
 export const BUSINESS = {
@@ -9,6 +8,8 @@ export const BUSINESS = {
   url: SITE_URL,
   logo: `${SITE_URL}/images/logo.png`,
   email: 'support@dwom.app',
+  /** Support line: `tel` for links and structured data, `display` for people. */
+  phone: { tel: '+233500977939', display: '+233 50 097 7939' },
   city: 'Accra',
   country: 'GH',
   description:
