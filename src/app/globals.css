@@ -11,6 +11,8 @@
   --color-mist: #fcf1ef;
   --color-hairline: #e3e1dc;
   --color-brand: #d4483e;
+  /* Same red, a touch deeper, for white text on red (5.4:1 contrast). */
+  --color-brand-deep: #c0392f;
 }
 
 /* Homepage type scale — use these instead of one-off sizes */
@@ -141,4 +143,17 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: #aaa;
+}
+
+/* Shop motion: short and quiet. Off for people who ask for less motion. */
+@keyframes stepper {
+  from { transform: scale(0.85); opacity: 0.4; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes rise {
+  from { transform: translateY(16px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
