@@ -40,7 +40,8 @@ function load(): Promise<void> {
     s.onload = () => resolve();
     s.onerror = () => {
       loading = null;
-      reject(new Error('Paystack didn’t load. Check your connection and try again.'));
+      s.remove();
+      reject(new Error('The payment page didn’t load. Check your connection and try again.'));
     };
     document.head.appendChild(s);
   });
@@ -49,11 +50,15 @@ function load(): Promise<void> {
 
 export const PAYSTACK_KEY = process.env.NEXT_PUBLIC_PAYSTACK_KEY || '';
 
-/** Opens Paystack. Resolves 'paid' (with the reference) or 'closed'. */
-export async function pay(opts: { email: string; amount: number; reference: string; method: 'card' | 'momo' }): Promise<{ result: 'paid'; reference: string } | { result: 'closed' }> {
+/**
+ * Opens Paystack. Resolves 'paid' (with the reference), 'closed', or 'error'
+ * when Paystack had a problem after opening. Throws only if it never opened,
+ * so nothing can have been charged.
+ */
+export async function pay(opts: { email: string; amount: number; reference: string; method: 'card' | 'momo' }): Promise<{ result: 'paid'; reference: string } | { result: 'closed' | 'error' }> {
   if (!PAYSTACK_KEY) throw new Error('Card and MoMo payments aren’t available right now. Choose cash, or try again later.');
   await load();
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const popup = new window.PaystackPop!();
     popup.newTransaction({
       key: PAYSTACK_KEY,
@@ -64,7 +69,7 @@ export async function pay(opts: { email: string; amount: number; reference: stri
       channels: opts.method === 'momo' ? ['mobile_money'] : ['card'],
       onSuccess: (t) => resolve({ result: 'paid', reference: t.reference || t.trxref || opts.reference }),
       onCancel: () => resolve({ result: 'closed' }),
-      onError: (e) => reject(new Error(e?.message || 'Paystack couldn’t start the payment. Please try again.')),
+      onError: () => resolve({ result: 'error' }),
     });
   });
 }
@@ -72,17 +77,17 @@ export async function pay(opts: { email: string; amount: number; reference: stri
 /* A card or MoMo payment started here whose order might not exist yet
    (tab closed, connection lost, Paystack closed early). Saved before
    Paystack opens, cleared once the order exists or Paystack says it can't
-   go through. Before a new payment, it's settled first, so nobody pays twice.
-   The same rules as the app. */
+   go through. They can pay again at once after cancelling: the server links
+   the two, keeps one order and refunds the other. The same rules as the app. */
 const KEY = 'dwom_web_unconfirmed_payment_v1';
-/** A MoMo prompt can still be approved on the phone for a few minutes after closing Paystack. */
-export const MOMO_WAIT_MS = 3 * 60 * 1000;
 
 export interface Unconfirmed {
   reference: string;
   userId: number;
   method: 'card' | 'momo';
   savedAt: number;
+  /** Paystack said it was paid, so a new payment must not start until it's settled. */
+  paid?: boolean;
 }
 
 export const unconfirmed = {
@@ -100,6 +105,14 @@ export const unconfirmed = {
       return p;
     } catch {
       return null;
+    }
+  },
+  markPaid(userId: number, reference: string) {
+    const p = this.load(userId);
+    try {
+      if (p?.reference === reference) localStorage.setItem(KEY, JSON.stringify({ ...p, paid: true }));
+    } catch {
+      // nothing to mark
     }
   },
   clear(reference?: string) {

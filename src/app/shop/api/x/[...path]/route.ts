@@ -27,6 +27,10 @@ const ALLOWED: { method: string; path: RegExp; auth: boolean; timeoutMs?: number
   { method: 'POST', path: /^orders\/recover-payment$/, auth: true, timeoutMs: SLOW },
   { method: 'GET', path: /^payments\/verify\/[A-Za-z0-9_-]{6,80}$/, auth: true, timeoutMs: SLOW },
   { method: 'POST', path: /^carts\/checkout$/, auth: true, timeoutMs: SLOW },
+  // The delete-account page. All three act on the signed-in person only.
+  { method: 'GET', path: /^account\/deletion-requests\/me$/, auth: true },
+  { method: 'POST', path: /^account\/request-deletion\/self$/, auth: true },
+  { method: 'POST', path: /^account\/deletion-requests\/me\/cancel$/, auth: true },
 ];
 
 async function handle(req: Request, ctx: { params: Promise<{ path: string[] }> }) {

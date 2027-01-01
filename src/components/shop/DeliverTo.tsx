@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Check, ChevronDown, Loader2, LocateFixed, MapPin, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Loader2, LocateFixed, MapPin, Plus, Search, Trash2, X } from 'lucide-react';
 import { useAccount } from './AccountProvider';
-import { useAddresses, type DeliveryCheck } from './AddressProvider';
+import { MAX_ADDRESSES, useAddresses, type DeliveryCheck, type ShopAddress } from './AddressProvider';
 import { ShopError, shopFetch } from '@/lib/shop/client';
 import { money } from '@/lib/shop/format';
 
@@ -40,7 +40,7 @@ function DeliveryBadge({ check }: { check?: DeliveryCheck | null }) {
 
 export default function DeliverTo() {
   const { user, ready } = useAccount();
-  const { addresses, current, checks, choose, add } = useAddresses();
+  const { addresses, current, checks, choose, add, remove } = useAddresses();
   const path = usePathname() ?? '/shop';
   const dialog = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<View>('list');
@@ -52,6 +52,9 @@ export default function DeliverTo() {
   const [label, setLabel] = useState('Home');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The address they're about to remove, asked about in its own row.
+  const [removing, setRemoving] = useState<number | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   // One Google search session per address added, so a search and the place picked are billed once.
   const sessionRef = useRef('');
   const newSession = () => {
@@ -62,6 +65,8 @@ export default function DeliverTo() {
     newSession();
     setView(user && addresses.length === 0 ? 'search' : 'list');
     setError(null);
+    setRemoving(null);
+    setNote(null);
     dialog.current?.showModal();
     // Start on the sheet itself, not its close button (which would show a focus ring after a tap).
     dialog.current?.focus();
@@ -169,6 +174,27 @@ export default function DeliverTo() {
     }
   };
 
+  const nameOf = (a: ShopAddress) => (a.label && a.label !== 'Other' ? a.label : a.placeName || a.addressText.split(',')[0]);
+  // Where we deliver once this one is gone, when it's the one in use.
+  const nextAfter = (a: ShopAddress) => (a.id === current?.id ? addresses.find((x) => x.id !== a.id) : undefined);
+
+  const removeNow = async (a: ShopAddress) => {
+    const next = nextAfter(a);
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      const { movedPlans } = await remove(a.id, next?.id);
+      setRemoving(null);
+      if (movedPlans && (next ?? current)) setNote(`Your plan will now be delivered to ${nameOf((next ?? current)!)}.`);
+      if (addresses.length === 1) setView('search');
+    } catch (err) {
+      setError(err instanceof ShopError ? err.message : 'We couldn’t remove that address. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const shown = current ? current.label || current.placeName || 'Your address' : 'Accra';
 
   return (
@@ -216,7 +242,8 @@ export default function DeliverTo() {
                   const on = current?.id === a.id;
                   return (
                     <li key={a.id}>
-                      <button type="button" onClick={() => void choose(a.id)} aria-pressed={on} className="flex w-full items-start gap-3 py-3.5 text-left">
+                     <div className="flex items-start gap-1">
+                      <button type="button" onClick={() => void choose(a.id)} aria-pressed={on} className="flex min-w-0 flex-1 items-start gap-3 py-3.5 text-left">
                         <span className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full border-2 ${on ? 'border-ink bg-ink text-white' : 'border-[#c9c7c1]'}`}>
                           {on ? <Check size={14} strokeWidth={3} /> : null}
                         </span>
@@ -226,13 +253,56 @@ export default function DeliverTo() {
                           {on ? <DeliveryBadge check={checks[a.id]} /> : null}
                         </span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setNote(null);
+                          setRemoving(removing === a.id ? null : a.id);
+                        }}
+                        disabled={busy}
+                        aria-expanded={removing === a.id}
+                        aria-label={`Remove ${nameOf(a)}`}
+                        className="-mr-2 mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-full text-subtle hover:bg-black/5 hover:text-ink"
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                     </div>
+                      {removing === a.id ? (
+                        <div className="mb-3.5 rounded-2xl bg-[#f7f6f3] p-4">
+                          <p className="text-[15px] font-medium">Remove {nameOf(a)}?</p>
+                          {nextAfter(a) ? <p className="mt-0.5 text-[14px] text-subtle">We&rsquo;ll deliver to {nameOf(nextAfter(a)!)} instead.</p> : null}
+                          {error ? (
+                            <p role="alert" className="mt-1 text-[14px] text-brand-deep">
+                              {error}
+                            </p>
+                          ) : null}
+                          <div className="mt-3 flex gap-2">
+                            <button type="button" onClick={() => setRemoving(null)} disabled={busy} className="h-11 flex-1 rounded-full bg-white text-[15px] font-medium">
+                              Keep it
+                            </button>
+                            <button type="button" onClick={() => void removeNow(a)} disabled={busy} className="flex h-11 flex-1 items-center justify-center rounded-full bg-brand-deep text-[15px] font-semibold text-white">
+                              {busy ? <Loader2 size={18} className="animate-spin" /> : 'Remove'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </li>
                   );
                 })}
               </ul>
-              <button type="button" onClick={() => setView('search')} className="mt-2 flex h-12 w-full items-center gap-2 rounded-full px-1 text-[16px] font-medium text-ink">
-                <Plus size={20} /> Add a new address
-              </button>
+              {note ? (
+                <p role="status" className="mt-2 text-[14px] text-subtle">
+                  {note}
+                </p>
+              ) : null}
+              {addresses.length < MAX_ADDRESSES ? (
+                <button type="button" onClick={() => setView('search')} className="mt-2 flex h-12 w-full items-center gap-2 rounded-full px-1 text-[16px] font-medium text-ink">
+                  <Plus size={20} /> Add a new address
+                </button>
+              ) : (
+                <p className="mt-3 text-[14px] text-subtle">You can save up to {MAX_ADDRESSES} addresses. Remove one to add another.</p>
+              )}
               {current ? (
                 <button type="button" onClick={close} className="mt-3 h-12 w-full rounded-full bg-ink text-[16px] font-semibold text-white">
                   Deliver here

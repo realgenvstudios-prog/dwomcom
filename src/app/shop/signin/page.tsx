@@ -5,9 +5,10 @@ export const metadata: Metadata = { title: 'Sign in | DWOM', robots: { index: fa
 
 type Props = { searchParams: Promise<{ next?: string | string[] }> };
 
-// Only paths inside the shop: a sign-in link can't send anyone off the site.
+// Only the shop and the delete-account page: a sign-in link can't send anyone off the site.
 const safeNext = (v: string | string[] | undefined) => {
   const s = Array.isArray(v) ? v[0] : v;
+  if (s === '/delete-account') return s;
   return s && /^\/shop(\/|$|\?)/.test(s) && !s.startsWith('//') ? s : '/shop';
 };
 

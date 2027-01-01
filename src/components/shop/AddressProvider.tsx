@@ -17,6 +17,9 @@ export interface ShopAddress {
   default: boolean;
 }
 
+/** Addresses one shopper can save: the one in use and 2 more (the server enforces it too). */
+export const MAX_ADDRESSES = 3;
+
 export interface DeliveryCheck {
   deliverable: boolean;
   zone?: { id: number; name: string; deliveryFee: number } | null;
@@ -33,6 +36,8 @@ interface AddressState {
   reload: () => Promise<void>;
   choose: (id: number) => Promise<void>;
   add: (a: Omit<ShopAddress, 'id' | 'default'>) => Promise<ShopAddress>;
+  /** Deletes one; `next` is where to deliver instead, when it was the current one. */
+  remove: (id: number, next?: number) => Promise<{ movedPlans?: number }>;
 }
 
 const AddressContext = createContext<AddressState | null>(null);
@@ -93,8 +98,18 @@ export function AddressProvider({ children }: { children: React.ReactNode }) {
     [check],
   );
 
+  const remove = useCallback(
+    async (id: number, next?: number) => {
+      const r = await shopFetch<{ movedPlans?: number } | null>(`x/addresses/${id}${next ? `?next=${next}` : ''}`, { method: 'DELETE' });
+      setAddresses((list) => list.filter((a) => a.id !== id).map((a) => (next ? { ...a, default: a.id === next } : a)));
+      if (next) void check(next);
+      return r ?? {};
+    },
+    [check],
+  );
+
   const current = addresses.find((a) => a.default) ?? addresses[0] ?? null;
-  const value = useMemo(() => ({ addresses, current, loading, checks, reload, choose, add }), [addresses, current, loading, checks, reload, choose, add]);
+  const value = useMemo(() => ({ addresses, current, loading, checks, reload, choose, add, remove }), [addresses, current, loading, checks, reload, choose, add, remove]);
   return <AddressContext.Provider value={value}>{children}</AddressContext.Provider>;
 }
 

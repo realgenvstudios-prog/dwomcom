@@ -1,97 +1,192 @@
 'use client';
 
 import { motion } from 'framer-motion';
-import { useState } from 'react';
-import { AlertCircle, CheckCircle, XCircle } from 'lucide-react';
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, XCircle } from 'lucide-react';
+import { useAccount } from '@/components/shop/AccountProvider';
+import { ShopError, shopFetch } from '@/lib/shop/client';
+import { prettyPhone } from '@/lib/shop/phone';
 
-export default function DeleteAccountPage() {
-  const [formData, setFormData] = useState({
-    phone: '',
-    email: '',
-    reason: '',
-    confirmed: false,
-  });
-  const [loading, setLoading] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+const primary = 'flex-1 px-6 py-3 bg-[#e53935] text-white rounded-lg font-semibold hover:bg-red-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors duration-300 text-center';
+const secondary = 'flex-1 px-6 py-3 border-2 border-gray-300 text-gray-900 rounded-lg font-semibold hover:bg-gray-50 disabled:opacity-60 transition-colors duration-300 text-center';
+
+// Only the owner can ask: they sign in with a code sent to their phone first.
+function DeleteRequest() {
+  const { user, ready, setUser, signOut } = useAccount();
+  // null until we know whether they've already asked.
+  const [requested, setRequested] = useState<boolean | null>(null);
+  const [reason, setReason] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const { name, value, type } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked : value,
-    }));
-  };
+  const failed = useCallback(
+    (e: unknown) => {
+      if (e instanceof ShopError && e.status === 401) setUser(null);
+      else setError((e as Error).message);
+    },
+    [setUser],
+  );
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const userId = user?.id;
+  const check = useCallback(async () => {
     setError('');
-    setLoading(true);
-
     try {
-      const response = await fetch('/api/account/deletion-requests', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          phoneNumber: formData.phone,
-          email: formData.email,
-          reason: formData.reason,
-          requestedAt: new Date().toISOString(),
-        }),
-      });
+      setRequested((await shopFetch<{ pending: boolean }>('x/account/deletion-requests/me')).pending);
+    } catch (e) {
+      failed(e);
+    }
+  }, [failed]);
 
-      if (!response.ok) {
-        throw new Error('Failed to submit deletion request');
-      }
+  useEffect(() => {
+    if (userId) void check();
+  }, [userId, check]);
 
-      setSubmitted(true);
-      setFormData({ phone: '', email: '', reason: '', confirmed: false });
-    } catch (err: any) {
-      setError(err.message || 'An error occurred. Please try again.');
-      setLoading(false);
+  const send = async (path: string, body: object, then: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      await shopFetch(`x/account/${path}`, { method: 'POST', body });
+      setRequested(then);
+      setConfirmed(false);
+      setReason('');
+    } catch (e) {
+      failed(e);
+    } finally {
+      setBusy(false);
     }
   };
 
-  if (submitted) {
+  const problem = error ? (
+    <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4 flex gap-3">
+      <XCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+      <p className="text-red-700 text-sm">{error}</p>
+    </div>
+  ) : null;
+
+  if (!ready) return <p className="text-gray-600">Loading...</p>;
+
+  if (!user) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 px-4 py-16">
-        <div className="max-w-2xl mx-auto">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.5 }}
-            className="bg-white rounded-2xl shadow-xl p-8 md:p-12 text-center"
-          >
-            <CheckCircle className="w-16 h-16 text-green-500 mx-auto mb-6" />
-            <h1 className="text-3xl md:text-4xl font-bold text-gray-900 mb-4">
-              Request Submitted Successfully
-            </h1>
-            <p className="text-gray-600 text-lg mb-6">
-              Your account deletion request has been received. We will process it within 30 days and send you a confirmation email at <span className="font-semibold">{formData.email}</span>.
-            </p>
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-8 text-left">
-              <h3 className="font-semibold text-blue-900 mb-2">What happens next?</h3>
-              <ul className="text-blue-800 space-y-2 text-sm">
-                <li>✓ Our team will verify your request within 48 hours</li>
-                <li>✓ You'll receive an email confirmation</li>
-                <li>✓ Your account and data will be permanently deleted within 30 days</li>
-                <li>✓ You'll receive a final confirmation email when completed</li>
-              </ul>
-            </div>
-            <a
-              href="/"
-              className="inline-block px-8 py-3 bg-[#e53935] text-white rounded-lg font-semibold hover:bg-red-700 transition-colors duration-300"
-            >
-              Return to Home
-            </a>
-          </motion.div>
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-xl font-bold text-gray-900 mb-2">Sign in to continue</h2>
+          <p className="text-gray-600">We’ll text a code to the phone number on your account, so only you can delete it.</p>
+        </div>
+        <div className="flex">
+          <Link href="/shop/signin?next=/delete-account" className={primary}>
+            Sign in
+          </Link>
+        </div>
+        <p className="text-gray-600 text-sm">
+          No longer have that number? Email{' '}
+          <a href="mailto:support@dwom.app" className="text-[#c62828] font-semibold hover:underline">
+            support@dwom.app
+          </a>
+          .
+        </p>
+      </div>
+    );
+  }
+
+  if (requested === null) {
+    return error ? (
+      <div className="space-y-6">
+        {problem}
+        <div className="flex">
+          <button type="button" onClick={() => void check()} className={secondary}>
+            Try again
+          </button>
+        </div>
+      </div>
+    ) : (
+      <p className="text-gray-600">Loading...</p>
+    );
+  }
+
+  const account = user.phone ? prettyPhone(user.phone) : user.name || 'your account';
+
+  if (requested) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-xl font-bold text-gray-900 mb-2">We’ve received your request</h2>
+          <p className="text-gray-600">
+            Your account ({account}) is set to be deleted. Changed your mind? You can keep it, here or in the app, until it’s deleted.
+          </p>
+        </div>
+        {problem}
+        <div className="flex">
+          <button type="button" disabled={busy} onClick={() => void send('deletion-requests/me/cancel', {}, false)} className={secondary}>
+            {busy ? 'Please wait...' : 'Keep my account'}
+          </button>
         </div>
       </div>
     );
   }
 
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send('request-deletion/self', { reason: reason.trim() || undefined }, true);
+      }}
+      className="space-y-6"
+    >
+      <p className="text-gray-700">
+        Signed in as <span className="font-semibold">{account}</span>.{' '}
+        <button type="button" onClick={() => void signOut()} className="underline">
+          Not you?
+        </button>
+      </p>
+
+      <div>
+        <label htmlFor="reason" className="block text-sm font-semibold text-gray-900 mb-2">
+          Reason for Deletion (Optional)
+        </label>
+        <textarea
+          id="reason"
+          name="reason"
+          placeholder="Tell us why, if you’d like to"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          rows={4}
+          className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#e53935] focus:border-transparent outline-none transition-colors resize-none"
+        />
+      </div>
+
+      <div className="bg-gray-50 p-4 rounded-lg">
+        <label className="flex items-start gap-3 cursor-pointer">
+          <input
+            type="checkbox"
+            name="confirmed"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            required
+            className="w-5 h-5 text-[#e53935] rounded focus:ring-2 focus:ring-[#e53935] mt-1 flex-shrink-0"
+          />
+          <span className="text-sm text-gray-700">
+            I understand that this action is permanent and will result in complete removal of my account and data from DWOM
+          </span>
+        </label>
+      </div>
+
+      {problem}
+
+      <div className="flex gap-4 pt-4">
+        <Link href="/" className={secondary}>
+          Cancel
+        </Link>
+        <button type="submit" disabled={!confirmed || busy} className={primary}>
+          {busy ? 'Please wait...' : 'Delete my account'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export default function DeleteAccountPage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 px-4 py-16">
       <div className="max-w-2xl mx-auto">
@@ -144,100 +239,7 @@ export default function DeleteAccountPage() {
               </ul>
             </motion.div>
 
-            {/* Form */}
-            <form onSubmit={handleSubmit} className="space-y-6">
-              <div>
-                <label htmlFor="phone" className="block text-sm font-semibold text-gray-900 mb-2">
-                  Phone Number (linked to your account)
-                </label>
-                <input
-                  type="tel"
-                  id="phone"
-                  name="phone"
-                  placeholder="+233 XX XXX XXXX"
-                  value={formData.phone}
-                  onChange={handleInputChange}
-                  required
-                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#e53935] focus:border-transparent outline-none transition-colors"
-                />
-                <p className="text-xs text-gray-600 mt-1">We'll use this to verify your account</p>
-              </div>
-
-              <div>
-                <label htmlFor="email" className="block text-sm font-semibold text-gray-900 mb-2">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  id="email"
-                  name="email"
-                  placeholder="your@email.com"
-                  value={formData.email}
-                  onChange={handleInputChange}
-                  required
-                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#e53935] focus:border-transparent outline-none transition-colors"
-                />
-                <p className="text-xs text-gray-600 mt-1">We'll send confirmation to this email</p>
-              </div>
-
-              <div>
-                <label htmlFor="reason" className="block text-sm font-semibold text-gray-900 mb-2">
-                  Reason for Deletion (Optional)
-                </label>
-                <textarea
-                  id="reason"
-                  name="reason"
-                  placeholder="Help us improve - tell us why you're deleting your account..."
-                  value={formData.reason}
-                  onChange={handleInputChange}
-                  rows={4}
-                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#e53935] focus:border-transparent outline-none transition-colors resize-none"
-                />
-              </div>
-
-              <div className="bg-gray-50 p-4 rounded-lg">
-                <label className="flex items-start gap-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    name="confirmed"
-                    checked={formData.confirmed}
-                    onChange={handleInputChange}
-                    required
-                    className="w-5 h-5 text-[#e53935] rounded focus:ring-2 focus:ring-[#e53935] mt-1 flex-shrink-0"
-                  />
-                  <span className="text-sm text-gray-700">
-                    I understand that this action is permanent and will result in complete removal of my account and data from DWOM
-                  </span>
-                </label>
-              </div>
-
-              {error && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-red-50 border border-red-200 rounded-lg p-4 flex gap-3"
-                >
-                  <XCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
-                  <p className="text-red-700 text-sm">{error}</p>
-                </motion.div>
-              )}
-
-              <div className="flex gap-4 pt-4">
-                <a
-                  href="/"
-                  className="flex-1 px-6 py-3 border-2 border-gray-300 text-gray-900 rounded-lg font-semibold hover:bg-gray-50 transition-colors duration-300 text-center"
-                >
-                  Cancel
-                </a>
-                <button
-                  type="submit"
-                  disabled={!formData.confirmed || loading}
-                  className="flex-1 px-6 py-3 bg-[#e53935] text-white rounded-lg font-semibold hover:bg-red-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors duration-300"
-                >
-                  {loading ? 'Processing...' : 'Delete My Account'}
-                </button>
-              </div>
-            </form>
+            <DeleteRequest />
 
             {/* FAQ */}
             <div className="mt-12 pt-8 border-t border-gray-200">
@@ -246,12 +248,12 @@ export default function DeleteAccountPage() {
               <div className="space-y-6">
                 <div>
                   <h3 className="font-semibold text-gray-900 mb-2">How long will it take to delete my account?</h3>
-                  <p className="text-gray-600 text-sm">We process account deletion requests within 30 days. You'll receive a confirmation email once your data has been completely removed from our systems.</p>
+                  <p className="text-gray-600 text-sm">Once we’ve processed your request, your account is deleted after 30 days.</p>
                 </div>
 
                 <div>
                   <h3 className="font-semibold text-gray-900 mb-2">Can I cancel my deletion request?</h3>
-                  <p className="text-gray-600 text-sm">Yes, you can contact us at support@dwom.app within 48 hours of submitting your request. After 48 hours, your account deletion will be processed and cannot be reversed.</p>
+                  <p className="text-gray-600 text-sm">Yes. Sign in here or open the app and choose to keep your account, any time before it’s deleted. After that it can’t be undone.</p>
                 </div>
 
                 <div>
@@ -271,7 +273,7 @@ export default function DeleteAccountPage() {
 
                 <div>
                   <h3 className="font-semibold text-gray-900 mb-2">Can I delete my account through the app?</h3>
-                  <p className="text-gray-600 text-sm">Currently, account deletion requests are only available through this web form. We recommend submitting your request here to ensure your data is completely removed from our systems.</p>
+                  <p className="text-gray-600 text-sm">Yes. You can ask in the DWOM app or on this page.</p>
                 </div>
 
                 <div className="bg-gray-50 p-4 rounded-lg">

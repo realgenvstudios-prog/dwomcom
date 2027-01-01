@@ -12,7 +12,7 @@ import { ShopError, shopFetch } from '@/lib/shop/client';
 import { smallOrderFee } from '@/lib/shop/fees';
 import { money, round2 } from '@/lib/shop/format';
 import { ghanaPhone } from '@/lib/shop/phone';
-import { MOMO_WAIT_MS, pay, unconfirmed } from '@/lib/shop/paystack';
+import { pay, unconfirmed } from '@/lib/shop/paystack';
 import { track } from '@/lib/shop/track';
 
 type Method = 'momo' | 'card' | 'cash';
@@ -31,10 +31,14 @@ interface Coupon {
   discount: number;
 }
 
+const PAYMENT_FAILED = { title: 'Payment not successful', body: 'Your payment didn’t go through. Please try again or pay another way.' };
+
 interface Recovery {
   status: 'created' | 'exists' | 'not_paid' | 'needs_refund' | 'pending';
   orderId?: number | null;
   canPayAgain?: boolean;
+  /** Missing from older servers. */
+  outcome?: 'not_completed' | 'failed' | 'waiting' | 'checking';
 }
 
 const METHODS: { id: Method; label: string; hint: string; icon: typeof Smartphone }[] = [
@@ -103,8 +107,12 @@ export default function CheckoutView() {
   const [codeBusy, setCodeBusy] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ title: string; body: string; toCart?: boolean } | null>(null);
+  /** A payment still open after Paystack closed, checked in the background. */
+  const [watching, setWatching] = useState<string | null>(null);
   const [totalChanged, setTotalChanged] = useState<{ amount: number; go: () => void } | null>(null);
   // One key per visit: retrying the same cash order can't create a second one.
+  /** The last payment they left. The server links the next one to it, so only one ever counts. */
+  const lastAttempt = useRef<string | undefined>(undefined);
   const cashKey = useRef(`web-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
   useEffect(() => {
@@ -172,8 +180,8 @@ export default function CheckoutView() {
   const fail = (e: unknown, fallback: string) => {
     const err = e instanceof ShopError ? e : null;
     track('checkout_failed', { reason: String((e as Error)?.message || fallback).slice(0, 120), paymentMethod: method });
-    if (err?.data?.code === 'OPTION_UNAVAILABLE') {
-      setError({ title: 'An item in your cart changed', body: err.message, toCart: true });
+    if (err?.data?.code === 'OPTION_UNAVAILABLE' || err?.data?.code === 'ITEM_UNAVAILABLE') {
+      setError({ title: err.data.code === 'ITEM_UNAVAILABLE' || err.data.unavailable ? 'An item isn’t available' : 'An item in your cart changed', body: err.message, toCart: true });
     } else if (err && (err.status === 504 || /longer than usual/i.test(err.message))) {
       setError({ title: 'This is taking longer than usual', body: 'Please try again. You won’t be charged twice or get the same order twice.' });
     } else {
@@ -186,35 +194,111 @@ export default function CheckoutView() {
     router.replace(orderId ? `/shop/orders/${orderId}?placed=1` : '/shop');
   };
 
-  /** Settles an earlier card or MoMo payment first: true when it decided what happens. */
-  const earlierPaymentBlocks = async (): Promise<boolean> => {
-    const earlier = user ? unconfirmed.load(user.id) : null;
-    if (!earlier) return false;
-    setBusy('Checking your last payment...');
-    const r = await shopFetch<Recovery>('x/orders/recover-payment', { method: 'POST', body: { reference: earlier.reference } }).catch(() => null);
+  /**
+   * Asks the server what happened to a payment. When Paystack said it was paid
+   * (or the server is already making the order) it keeps asking; when they
+   * cancelled or it failed it asks once, because nobody should have to wait.
+   */
+  const askServer = async (reference: string, paid: boolean): Promise<Recovery | null> => {
+    let last: Recovery | null = null;
+    const started = Date.now();
+    for (let attempt = 0; attempt < 6 && Date.now() - started < 45_000; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 5000));
+      const r: Recovery | null = await Promise.race([
+        shopFetch<Recovery>('x/orders/recover-payment', { method: 'POST', body: { reference } }).catch(() => null),
+        ...(paid ? [] : [new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000))]),
+      ]);
+      last = r ?? last;
+      const unsure = !r || (r.status === 'not_paid' && !r.canPayAgain);
+      if (r?.status !== 'pending' && !(paid && unsure)) break;
+    }
+    return last;
+  };
+
+  /** True when the server says how a payment ended and nothing else should happen. */
+  const settleIfPaid = (reference: string, r: Recovery | null): boolean => {
     if (r?.status === 'created' || r?.status === 'exists') {
-      unconfirmed.clear(earlier.reference);
+      unconfirmed.clear(reference);
       done(r.orderId);
       return true;
     }
     if (r?.status === 'needs_refund') {
-      unconfirmed.clear(earlier.reference);
-      setError({ title: 'Your last payment needs a refund', body: 'It went through but the order couldn’t be made. Our team has been told and will refund you. You can order again now.' });
+      unconfirmed.clear(reference);
+      setBusy(null);
+      setError({ title: 'We couldn’t place your order', body: 'Your payment went through, but we couldn’t create the order. Our team has been told and will refund you or get in touch.' });
       return true;
     }
-    const waited = Date.now() - earlier.savedAt;
-    if (r?.status === 'not_paid' && (r.canPayAgain || waited > MOMO_WAIT_MS)) {
-      unconfirmed.clear(earlier.reference);
+    return false;
+  };
+
+  const showChecking = (reference: string) => {
+    setBusy(null);
+    setError({ title: 'We’re checking your payment', body: 'Please don’t pay again yet. If it went through, your order will show up in your orders shortly.' });
+    setWatching(reference);
+  };
+
+  /**
+   * Paystack is gone and there's no order yet. Unless it was paid after all
+   * (Paystack can hang once MoMo goes through), cancelled means cancelled and
+   * failed means failed: they can pay again at once. If the one they left is
+   * approved later anyway, the server keeps one order and refunds the other.
+   */
+  const afterPaystack = async (reference: string, how: 'closed' | 'error' | 'paid') => {
+    setBusy(how === 'paid' ? 'Confirming your payment...' : 'One moment...');
+    lastAttempt.current = reference;
+    if (how === 'paid') unconfirmed.markPaid(user!.id, reference);
+    const r = await askServer(reference, how === 'paid');
+    if (settleIfPaid(reference, r)) return;
+    const over = r?.status === 'not_paid' && !!r.canPayAgain;
+    if (r?.status === 'pending' || (how === 'paid' && !over)) return showChecking(reference);
+    if (over) unconfirmed.clear(reference);
+    else setWatching(reference); // approved a moment later: the order opens by itself
+    setBusy(null);
+    setError(how !== 'closed' || r?.outcome === 'failed' ? PAYMENT_FAILED : { title: 'Payment not completed', body: 'Please try again.' });
+  };
+
+  /** Before a new payment: true only if the last one was paid and is becoming an order. */
+  const earlierPaymentBlocks = async (): Promise<boolean> => {
+    const earlier = user ? unconfirmed.load(user.id) : null;
+    if (!earlier) return false;
+    setBusy('One moment...');
+    lastAttempt.current = earlier.reference;
+    const r = await askServer(earlier.reference, !!earlier.paid);
+    if (settleIfPaid(earlier.reference, r)) return true;
+    const over = r?.status === 'not_paid' && !!r.canPayAgain;
+    if (r?.status !== 'pending' && (!earlier.paid || over)) {
+      setWatching(null);
       return false;
     }
-    if (r?.status === 'not_paid' && earlier.method === 'momo') {
-      const mins = Math.max(1, Math.ceil((MOMO_WAIT_MS - waited) / 60000));
-      setError({ title: 'Your MoMo payment is still open', body: `Check your phone: approve the prompt to finish that order, or decline it. To avoid paying twice, you can pay another way in about ${mins} minute${mins === 1 ? '' : 's'}.` });
-      return true;
-    }
-    setError({ title: 'We’re checking your last payment', body: 'Please don’t pay again yet. If it went through, your order will appear shortly. Otherwise you can try again in a few minutes.' });
+    showChecking(earlier.reference);
     return true;
   };
+
+  // Paystack is closed but the payment is still open: keep checking, so the
+  // order opens by itself and nobody has to come back and press anything.
+  const checkOpenPayment = useRef<(reference: string) => Promise<boolean>>(async () => true);
+  useEffect(() => {
+    checkOpenPayment.current = async (reference) => {
+      const r = await shopFetch<Recovery>('x/orders/recover-payment', { method: 'POST', body: { reference } }).catch(() => null);
+      if (settleIfPaid(reference, r)) return true;
+      if (r?.status !== 'not_paid' || !r.canPayAgain) return false;
+      unconfirmed.clear(reference); // they were told when Paystack closed
+      return true;
+    };
+  });
+  useEffect(() => {
+    if (!watching || busy) return;
+    let left = 20;
+    let asking = false;
+    const timer = setInterval(async () => {
+      if (asking) return;
+      asking = true;
+      const over = await checkOpenPayment.current(watching);
+      asking = false;
+      if (over || --left <= 0) setWatching(null);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [watching, busy]);
 
   const placeCash = async () => {
     setBusy('Placing your order...');
@@ -233,8 +317,10 @@ export default function CheckoutView() {
         idempotencyKey: cashKey.current,
         packagingOptionId: packageId ?? undefined,
         unavailablePreference: unavailable,
+        replacesPayment: lastAttempt.current,
       },
     });
+    unconfirmed.clear();
     done(r.order?.id);
   };
 
@@ -258,13 +344,7 @@ export default function CheckoutView() {
       done(r.order?.id);
     } catch {
       // Paid, but the order didn't come back. Never pay again: ask the server, which also finishes it on its own.
-      const r = await shopFetch<Recovery>('x/orders/recover-payment', { method: 'POST', body: { reference } }).catch(() => null);
-      if (r?.status === 'created' || r?.status === 'exists') {
-        unconfirmed.clear(reference);
-        return done(r.orderId);
-      }
-      setBusy(null);
-      setError({ title: 'Payment received', body: 'Your payment went through and we’re finishing your order. It will appear in your orders in a few minutes. You won’t be charged again.' });
+      await afterPaystack(reference, 'paid');
     }
   };
 
@@ -286,23 +366,19 @@ export default function CheckoutView() {
         subscriptions: [],
         packagingOptionId: packageId ?? undefined,
         unavailablePreference: unavailable,
+        replacesPayment: lastAttempt.current,
       },
     });
     const openPaystack = async () => {
       unconfirmed.save({ reference: init.reference, userId: user!.id, method: method as 'card' | 'momo' });
       setBusy('Waiting for Paystack...');
-      const res = await pay({ email, amount: Number(init.amount), reference: init.reference, method: method as 'card' | 'momo' });
-      if (res.result === 'paid') return confirmPaid(res.reference);
+      const res = await pay({ email, amount: Number(init.amount), reference: init.reference, method: method as 'card' | 'momo' }).catch((e) => {
+        unconfirmed.clear(init.reference); // Paystack never opened, so nothing can have been charged.
+        throw e;
+      });
+      if (res.result === 'paid') return confirmPaid(init.reference);
       // Closing Paystack doesn't always mean they didn't pay (MoMo can go through after): ask the server.
-      setBusy('Checking your payment...');
-      const r = await shopFetch<Recovery>('x/orders/recover-payment', { method: 'POST', body: { reference: init.reference } }).catch(() => null);
-      if (r?.status === 'created' || r?.status === 'exists') {
-        unconfirmed.clear(init.reference);
-        return done(r.orderId);
-      }
-      if (r?.status === 'not_paid' && r.canPayAgain) unconfirmed.clear(init.reference);
-      setBusy(null);
-      if (r?.status !== 'not_paid') setError({ title: 'We’re checking your payment', body: 'Please don’t pay again yet. If it went through, your order will appear shortly.' });
+      await afterPaystack(init.reference, res.result);
     };
     // The server prices the order. If that differs from what's shown (a fee changed a moment ago), they agree first.
     if (Math.abs(Number(init.amount) - total) > 0.01) {
